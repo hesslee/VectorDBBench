@@ -147,7 +147,20 @@ def build_master_client():
                     collection_name=TABLE, drop_old=False)
 
 
-def main():
+def teardown_lazy():
+    """Stop and drop the lazy replication on both instances so REPVECLAZY does
+    not dangle after the run and interfere with unrelated tests / benchmarks.
+    Best effort: an unreachable instance and already-stopped / absent objects are
+    ignored. The table is left in place."""
+    for inst in ("s1", "s2"):
+        try:
+            raw_exec(inst, [f"ALTER REPLICATION {REPL} STOP",
+                            f"DROP REPLICATION {REPL}"], ignore_errors=True)
+        except pyodbc.Error:
+            pass
+
+
+def _run():
     print(f"async (lazy) replication timing: {CYCLES} cycles x {ROWS} rows/cycle, "
           f"dim {DIM}, single-thread insert, poll every {POLL}s\n")
 
@@ -217,6 +230,15 @@ def main():
     print(f"\n{n} cycles x {ROWS} rows; total average time per cycle: "
           f"{avg_tot:.3f}s (insert {avg_ins:.3f}s + async replicate {avg_rep:.3f}s)")
     return 0
+
+
+def main():
+    """Run the timing cycles, then always drop REPVECLAZY (see teardown_lazy) so
+    it does not dangle into an unrelated test or benchmark."""
+    try:
+        return _run()
+    finally:
+        teardown_lazy()
 
 
 if __name__ == "__main__":

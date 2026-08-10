@@ -294,10 +294,25 @@ def compare(standby_file, master_file):
     return diffs, len(a), len(b)
 
 
+def teardown_bidir():
+    """Stop and drop the bidirectional eager replication on both instances so
+    REPVECFB does not dangle after the run -- a left-running eager replication
+    blocks the next server startup at 'Eager Replication Failback' until its peer
+    is up, and interferes with unrelated tests / benchmarks. Best effort: an
+    unreachable instance (e.g. the master still down after an interrupted cycle)
+    and already-stopped / absent objects are ignored. The table is left in place."""
+    for inst in ("s1", "s2"):
+        try:
+            raw_exec(inst, [f"ALTER REPLICATION {REPL} STOP",
+                            f"DROP REPLICATION {REPL}"], ignore_errors=True)
+        except pyodbc.Error:
+            pass
+
+
 # --------------------------------------------------------------------------- #
 # main
 # --------------------------------------------------------------------------- #
-def main():
+def _run():
     if os.path.isdir(OUTDIR):
         shutil.rmtree(OUTDIR)
     os.makedirs(OUTDIR)
@@ -369,6 +384,15 @@ def main():
     print(f"\n{n_ok}/{len(results)} cycles matched")
     print(f"all snapshot files preserved under: {OUTDIR}")
     return 0 if n_ok == len(results) and results else 1
+
+
+def main():
+    """Run the failback cycles, then always tear down REPVECFB (see
+    teardown_bidir) so it does not dangle into the next startup or another test."""
+    try:
+        return _run()
+    finally:
+        teardown_bidir()
 
 
 if __name__ == "__main__":
