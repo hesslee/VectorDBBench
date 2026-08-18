@@ -2,28 +2,13 @@
 """
 Altibase eager incremental-sync failback regression, driven through VectorDBBench.
 
-This is the VectorDBBench counterpart of altidev4's
-``test/rep_vec/failback_sync_regress.py``. It repeats an "insert, kill, check"
-cycle: load vectors into the master of a bidirectional EAGER replication pair,
+It repeats an "insert, kill, check" cycle: 
+load vectors into the master of a bidirectional EAGER replication pair,
 ``server kill`` the master mid-load, snapshot the surviving standby, restart the
 master, snapshot it, and assert the restarted master was reconciled EXACTLY to
-the standby (eager ``REPLICATION_FAILBACK_INCREMENTAL_SYNC`` -- including rows
-DELETED from the restarted master that the standby never received).
+the standby.
 
-What makes this the VectorDBBench version rather than a copy of the altidev4
-script: the load is driven through VectorDBBench's own ``Altibase`` client
-(``insert_embeddings`` -> little-endian float32 bind -> server BINARY->VECTOR),
-so it verifies that **the benchmark's real insert path survives an eager master
-crash + failback**. Deliberate differences from the altidev4 test:
-
-  * load goes through ``Altibase.insert_embeddings`` (not raw isql);
-  * commits are per BATCH (how the client works), so the crash tail is
-    batch-granular rather than per-row -- closer to the real benchmark's writes;
-  * a realistic vector dim (default 128) vs the altidev4 test's dim 3. The
-    snapshot compares ``id|v`` text via server-side concatenation (128 floats
-    ~= 1 KB, far under the 32000-byte VARCHAR limit).
-
-Prerequisites (same environment as the altidev4 test): two built, running,
+Prerequisites : two running,
 vector-enabled Altibase instances, the Altibase ODBC driver, and ``pyodbc``.
 The script sets up the bidirectional replication itself, on its own table
 (REP-object REPVECFB / table VDB_FAILBACK_T, peer 127.0.0.3) so it coexists with
@@ -84,9 +69,9 @@ PRE_KILL_MAX = float(os.environ.get("FB_PRE_KILL_MAX", "9.999"))
 OUTDIR = os.environ.get("FB_OUTDIR", os.path.join(HERE, "altibase_failback_out"))
 
 INST = {
-    "s1": {"home": os.environ.get("ALTIBASE_HOME", "/home/hess/work/altidev4/altibase_home"),
+    "s1": {"home": "/home/hess/work/altidev4/altibase_home",
            "host": "127.0.0.1", "port": "21121", "repl_port": "31121"},
-    "s2": {"home": os.environ.get("ALTIBASE_HOME2", "/home/hess/work/altidev4/altibase_home2"),
+    "s2": {"home": "/home/hess/work/altidev4/altibase_home2",
            "host": "127.0.0.1", "port": "21122", "repl_port": "31122"},
 }
 
