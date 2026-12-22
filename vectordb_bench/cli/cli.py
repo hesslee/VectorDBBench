@@ -179,6 +179,25 @@ are required """,
     return value
 
 
+def get_streaming_case_config(parameters: dict) -> dict:
+    """StreamingPerformanceCase settings given on the command line.
+
+    Only the options that were given are passed on; the rest keeps the defaults
+    of StreamingPerformanceCase (Small Cohere, 500 rows/s, stages 0.5/0.8,
+    concurrencies 5/10).
+    """
+    case_config = {}
+    copy_if_not_none(case_config, parameters, "dataset_with_size_type")
+    copy_if_not_none(case_config, parameters, "streaming_insert_rate", "insert_rate")
+    copy_if_not_none(case_config, parameters, "streaming_read_dur_after_write", "read_dur_after_write")
+    copy_if_not_none(case_config, parameters, "streaming_optimize_after_write", "optimize_after_write")
+    if parameters.get("streaming_search_stages") is not None:
+        case_config["search_stages"] = [float(s) for s in parameters["streaming_search_stages"].split(",") if s.strip()]
+    if parameters.get("streaming_concurrencies") is not None:
+        case_config["concurrencies"] = [int(s) for s in parameters["streaming_concurrencies"].split(",") if s.strip()]
+    return case_config
+
+
 def get_custom_case_config(parameters: dict) -> dict:
     custom_case_config = {}
     dataset_with_size_type = parameters["dataset_with_size_type"] or DEFAULT_DATASET_WITH_SIZE_TYPE
@@ -251,6 +270,8 @@ def get_custom_case_config(parameters: dict) -> dict:
             custom_case_config["filter_rate"] = parameters["cloud_filter_rate"]
         if parameters["cloud_label_percentage"] is not None:
             custom_case_config["label_percentage"] = parameters["cloud_label_percentage"]
+    elif parameters["case_type"] == "StreamingPerformanceCase":
+        custom_case_config = get_streaming_case_config(parameters)
     elif parameters["case_type"] == "FTSBm25Performance":
         dataset_with_size_type = parameters["dataset_with_size_type"]
         if dataset_with_size_type not in {dataset.value for dataset in FtsDatasetWithSizeType}:
@@ -536,6 +557,56 @@ class CommonTypedDict(TypedDict):
             f"{FtsDatasetWithSizeType.MSMarcoSmall.value}|{FtsDatasetWithSizeType.MSMarcoMedium.value}|"
             f"{FtsDatasetWithSizeType.HotpotQASmall.value}|{FtsDatasetWithSizeType.HotpotQAMedium.value}.",
             default=None,
+        ),
+    ]
+    streaming_insert_rate: Annotated[
+        int | None,
+        click.option(
+            "--streaming-insert-rate",
+            type=int,
+            default=None,
+            help="StreamingPerformanceCase: rows inserted per second (case default: 500). "
+            "The dataset is chosen with --dataset-with-size-type (case default: Small Cohere (768dim, 100K))",
+        ),
+    ]
+    streaming_search_stages: Annotated[
+        str | None,
+        click.option(
+            "--streaming-search-stages",
+            type=str,
+            default=None,
+            help="StreamingPerformanceCase: comma-separated fractions of the dataset inserted at which "
+            "the concurrent search runs, e.g. 0.5,0.8 (case default: 0.5,0.8)",
+        ),
+    ]
+    streaming_concurrencies: Annotated[
+        str | None,
+        click.option(
+            "--streaming-concurrencies",
+            type=str,
+            default=None,
+            help="StreamingPerformanceCase: comma-separated numbers of concurrent search clients "
+            "at each stage, e.g. 5,10 (case default: 5,10)",
+        ),
+    ]
+    streaming_optimize_after_write: Annotated[
+        bool | None,
+        click.option(
+            "--streaming-optimize-after-write/--skip-streaming-optimize-after-write",
+            type=bool,
+            default=None,
+            help="StreamingPerformanceCase: optimize and search once more after the last row "
+            "is inserted (case default: on)",
+        ),
+    ]
+    streaming_read_dur_after_write: Annotated[
+        int | None,
+        click.option(
+            "--streaming-read-dur-after-write",
+            type=int,
+            default=None,
+            help="StreamingPerformanceCase: seconds of search per concurrency after the last row "
+            "is inserted (case default: 30)",
         ),
     ]
     filter_rate: Annotated[

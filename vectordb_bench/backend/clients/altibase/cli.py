@@ -74,12 +74,41 @@ class AltibaseHNSWTypedDict(AltibaseTypedDict):
         int | None,
         click.option("--parallel", type=int, help="Parallel degree for index build", required=False),
     ]
+    create_index_before_load: Annotated[
+        bool | None,
+        click.option(
+            "--create-index-before-load/--skip-create-index-before-load",
+            type=bool,
+            default=None,
+            help="Create the HNSW index on the empty table, before any row is inserted. "
+            "Default: on for StreamingPerformanceCase (it searches while inserting), off otherwise",
+        ),
+    ]
+    create_index_after_load: Annotated[
+        bool | None,
+        click.option(
+            "--create-index-after-load/--skip-create-index-after-load",
+            type=bool,
+            default=None,
+            help="Build the HNSW index after the load (optimize). "
+            "Default: the opposite of --create-index-before-load",
+        ),
+    ]
 
 
 @cli.command()
 @click_parameter_decorators_from_typed_dict(AltibaseHNSWTypedDict)
 def AltibaseHNSW(**parameters: Unpack[AltibaseHNSWTypedDict]):
     from .config import AltibaseConfig, AltibaseHNSWConfig
+
+    # A streaming case searches while rows are still being inserted and calls
+    # optimize() only after the last row, so the index has to exist up front.
+    before_load = parameters["create_index_before_load"]
+    if before_load is None:
+        before_load = parameters["case_type"] == "StreamingPerformanceCase"
+    after_load = parameters["create_index_after_load"]
+    if after_load is None:
+        after_load = not before_load
 
     run(
         db=DB.Altibase,
@@ -98,6 +127,8 @@ def AltibaseHNSW(**parameters: Unpack[AltibaseHNSWTypedDict]):
             ef_construction=parameters["ef_construction"],
             ef_search=parameters["ef_search"],
             parallel=parameters["parallel"],
+            create_index_before_load=before_load,
+            create_index_after_load=after_load,
         ),
         **parameters,
     )

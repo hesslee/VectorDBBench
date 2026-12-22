@@ -26,7 +26,9 @@ with any other replications.
 Prerequisites: two running Altibase instances + the ODBC driver + pyodbc. The
 script sets the replication up itself. Standalone; run:
   python tests/altibase_async_repl_timing.py
-Env overrides: LR_ROWS (1000), LR_CYCLES (10), LR_DIM (128), LR_POLL (0.001).
+Env overrides: LR_ROWS (1000), LR_CYCLES (10), LR_DIM (128), LR_POLL (0.001),
+  ALTIBASE_PORT_NO (21121) / ALTIBASE_PORT_NO2 (21122)                         service ports
+  ALTIBASE_REPLICATION_PORT_NO (31121) / ALTIBASE_REPLICATION_PORT_NO2 (31122) replication ports
 """
 import os
 import sys
@@ -57,8 +59,12 @@ POLL = float(os.environ.get("LR_POLL", "0.001"))
 REPL_TIMEOUT = 120                        # s to wait for a cycle to replicate
 
 INST = {
-    "s1": {"host": "127.0.0.1", "port": "21121", "repl_port": "31121"},   # master
-    "s2": {"host": "127.0.0.1", "port": "21122", "repl_port": "31122"},   # slave
+    "s1": {"host": "127.0.0.1",                                            # master
+           "port": os.environ.get("ALTIBASE_PORT_NO", "21121"),
+           "repl_port": os.environ.get("ALTIBASE_REPLICATION_PORT_NO", "31121")},
+    "s2": {"host": "127.0.0.1",                                            # slave
+           "port": os.environ.get("ALTIBASE_PORT_NO2", "21122"),
+           "repl_port": os.environ.get("ALTIBASE_REPLICATION_PORT_NO2", "31122")},
 }
 
 

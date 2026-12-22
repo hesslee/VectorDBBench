@@ -23,7 +23,12 @@ exit on any mismatch. Not collected by pytest (no ``test_`` prefix).
 Usage:
   python tests/altibase_failback_sync.py
 Env overrides:
-  ALTIBASE_HOME / ALTIBASE_HOME2   the two instances' homes
+  ALTIBASE_HOME / ALTIBASE_HOME2   the two instances' homes. ALTIBASE_HOME is
+                                   required; ALTIBASE_HOME2 defaults to
+                                   "${ALTIBASE_HOME}2". The test runs
+                                   "$HOME/bin/server kill|start" on the master.
+  ALTIBASE_PORT_NO (21121) / ALTIBASE_PORT_NO2 (21122)                         service ports
+  ALTIBASE_REPLICATION_PORT_NO (31121) / ALTIBASE_REPLICATION_PORT_NO2 (31122) replication ports
   FB_CYCLES (10)  FB_LOADERS (10)  FB_DIM (128)  FB_RATE (500 rows/s/loader)
   FB_PRE_KILL_MIN (5.001)  FB_PRE_KILL_MAX (9.999)  FB_OUTDIR
 """
@@ -68,11 +73,16 @@ PRE_KILL_MIN = float(os.environ.get("FB_PRE_KILL_MIN", "5.001"))
 PRE_KILL_MAX = float(os.environ.get("FB_PRE_KILL_MAX", "9.999"))
 OUTDIR = os.environ.get("FB_OUTDIR", os.path.join(HERE, "altibase_failback_out"))
 
+_HOME1 = os.environ.get("ALTIBASE_HOME", "").rstrip("/")
+_HOME2 = os.environ.get("ALTIBASE_HOME2", _HOME1 + "2" if _HOME1 else "").rstrip("/")
+
 INST = {
-    "s1": {"home": "/home/hess/work/altidev4/altibase_home",
-           "host": "127.0.0.1", "port": "21121", "repl_port": "31121"},
-    "s2": {"home": "/home/hess/work/altidev4/altibase_home2",
-           "host": "127.0.0.1", "port": "21122", "repl_port": "31122"},
+    "s1": {"home": _HOME1, "host": "127.0.0.1",
+           "port": os.environ.get("ALTIBASE_PORT_NO", "21121"),
+           "repl_port": os.environ.get("ALTIBASE_REPLICATION_PORT_NO", "31121")},
+    "s2": {"home": _HOME2, "host": "127.0.0.1",
+           "port": os.environ.get("ALTIBASE_PORT_NO2", "21122"),
+           "repl_port": os.environ.get("ALTIBASE_REPLICATION_PORT_NO2", "31122")},
 }
 
 
@@ -371,9 +381,32 @@ def _run():
     return 0 if n_ok == len(results) and results else 1
 
 
+def check_homes():
+    """Fail early, with the fix, when an instance home is not usable: the test
+    kills and restarts the master with $HOME/bin/server."""
+    names = {"s1": "ALTIBASE_HOME", "s2": "ALTIBASE_HOME2"}
+    problems = []
+    for inst, var in names.items():
+        home = INST[inst]["home"]
+        if not home:
+            problems.append(f"{var} is not set")
+        elif not os.path.isfile(os.path.join(home, "bin", "server")):
+            problems.append(f"{var}={home}: {os.path.join(home, 'bin', 'server')} not found")
+    if problems:
+        print("ERROR: cannot locate the two Altibase instances:", file=sys.stderr)
+        for p in problems:
+            print(f"  - {p}", file=sys.stderr)
+        print("Set ALTIBASE_HOME (instance 1) and, unless instance 2 is at "
+              '"${ALTIBASE_HOME}2", ALTIBASE_HOME2.', file=sys.stderr)
+        return False
+    return True
+
+
 def main():
     """Run the failback cycles, then always tear down REPVECFB (see
     teardown_bidir) so it does not dangle into the next startup or another test."""
+    if not check_homes():
+        return 2
     try:
         return _run()
     finally:

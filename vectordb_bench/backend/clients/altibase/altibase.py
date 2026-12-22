@@ -75,12 +75,22 @@ class Altibase(VectorDB):
         # pool joins outside it).
         self._local = threading.local()
 
+        if not (self.case_config.create_index_before_load or self.case_config.create_index_after_load):
+            msg = (
+                f"{self.name} config must create an index using create_index_before_load "
+                f"or create_index_after_load: {self.case_config}"
+            )
+            log.error(msg)
+            raise RuntimeError(msg)
+
         # Bootstrap DDL on a throwaway connection (not stored on the instance).
         conn, cursor = self._create_connection(self.connection_string)
         try:
             if drop_old:
                 self._drop_table(conn, cursor)
                 self._create_table(conn, cursor, dim)
+                if self.case_config.create_index_before_load:
+                    self._create_index(conn, cursor)
         finally:
             cursor.close()
             conn.close()
@@ -215,9 +225,20 @@ class Altibase(VectorDB):
             return 0, e
 
     def optimize(self, data_size: int | None = None):
-        """Build the HNSW index after load (blocks until built)."""
-        conn, cursor = self._thread_conn()
+        """Build the HNSW index after load (blocks until built).
 
+        Does nothing when create_index_after_load is off: the index was then
+        created on the empty table (create_index_before_load) and has been
+        maintained by every insert since.
+        """
+        if not self.case_config.create_index_after_load:
+            log.info(f"{self.name} optimize: index {self._index_name} was created before load, nothing to build")
+            return
+        conn, cursor = self._thread_conn()
+        self._create_index(conn, cursor)
+
+    def _create_index(self, conn: pyodbc.Connection, cursor: pyodbc.Cursor):
+        """(Re)create the HNSW index; an existing one is dropped first."""
         index_param = self.case_config.index_param()
         options = [f"DISTANCE='{index_param['distance']}'"]
         if index_param["M"] is not None:
