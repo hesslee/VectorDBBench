@@ -11,8 +11,14 @@ the standby.
 Prerequisites : two running,
 vector-enabled Altibase instances, the Altibase ODBC driver, and ``pyodbc``.
 The script sets up the bidirectional replication itself, on its own table
-(REP-object REPVECFB / table VDB_FAILBACK_T, peer 127.0.0.3) so it coexists with
-any existing REPVEC/REPVECE replications.
+(REP-object REPVECFB / table VDB_FAILBACK_T) so it coexists with any existing
+REPVEC/REPVECE replications.
+
+The two nodes may be two instances on this machine (the default; they reach
+each other through the loopback address 127.0.0.3) or one instance on each of
+two machines / containers. Run the script ON THE MASTER NODE: it kills and
+restarts the master with ``$ALTIBASE_HOME/bin/server``. The standby is only
+reached over the network.
 
 All per-cycle snapshot files are preserved under ``tests/altibase_failback_out/``
 for manual inspection.
@@ -23,10 +29,20 @@ exit on any mismatch. Not collected by pytest (no ``test_`` prefix).
 Usage:
   python tests/altibase_failback_sync.py
 Env overrides:
-  ALTIBASE_HOME / ALTIBASE_HOME2   the two instances' homes. ALTIBASE_HOME is
-                                   required; ALTIBASE_HOME2 defaults to
-                                   "${ALTIBASE_HOME}2". The test runs
-                                   "$HOME/bin/server kill|start" on the master.
+  ALTIBASE_HOME   the master's home (required). The test runs
+                  "$ALTIBASE_HOME/bin/server kill|start" on the master.
+  FB_MASTER_KILL_CMD / FB_MASTER_START_CMD
+                  shell commands that kill / start the master, instead of the
+                  above (e.g. an ssh or docker command, to drive a master that
+                  is not on this machine).
+  ALTIBASE_MASTER_HOST (127.0.0.1) / ALTIBASE_STANDBY_HOST (127.0.0.1)
+        where this script connects to each node. Leave both unset when the two
+        instances run on this machine; set them to run on two machines (or two
+        containers), one node each.
+  ALTIBASE_MASTER_REPL_HOST / ALTIBASE_STANDBY_REPL_HOST
+        the address the OTHER node uses to reach that node for replication
+        (default: the node's host above). Only needed when it differs, e.g.
+        behind NAT. Host names are resolved to IP addresses.
   ALTIBASE_PORT_NO (21121) / ALTIBASE_PORT_NO2 (21122)                         service ports
   ALTIBASE_REPLICATION_PORT_NO (31121) / ALTIBASE_REPLICATION_PORT_NO2 (31122) replication ports
   FB_CYCLES (10)  FB_LOADERS (10)  FB_DIM (128)  FB_RATE (500 rows/s/loader)
@@ -37,6 +53,7 @@ import re
 import sys
 import time
 import random
+import socket
 import shutil
 import difflib
 import threading
@@ -60,7 +77,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 TABLE = "VDB_FAILBACK_T"
 REPL = "REPVECFB"
-PEER = "127.0.0.3"                        # free loopback host on both instances
+PEER = "127.0.0.3"                        # free loopback host, used when both instances are on this machine
 
 CYCLES = int(os.environ.get("FB_CYCLES", "10"))
 N_LOADERS = int(os.environ.get("FB_LOADERS", "10"))
@@ -73,17 +90,57 @@ PRE_KILL_MIN = float(os.environ.get("FB_PRE_KILL_MIN", "5.001"))
 PRE_KILL_MAX = float(os.environ.get("FB_PRE_KILL_MAX", "9.999"))
 OUTDIR = os.environ.get("FB_OUTDIR", os.path.join(HERE, "altibase_failback_out"))
 
-_HOME1 = os.environ.get("ALTIBASE_HOME", "").rstrip("/")
-_HOME2 = os.environ.get("ALTIBASE_HOME2", _HOME1 + "2" if _HOME1 else "").rstrip("/")
+
+def _is_loopback(host):
+    return host == "localhost" or host.startswith("127.")
+
+
+def _resolve(host):
+    """Replication DDL takes an IP address, not a host name."""
+    try:
+        return socket.gethostbyname(host)
+    except OSError:
+        return host
+
+
+def _repl_host(inst, var):
+    """Address the other node uses to reach `inst` for replication."""
+    explicit = os.environ.get(var, "").strip()
+    if explicit:
+        return _resolve(explicit)
+    if SAME_MACHINE:
+        return PEER
+    return _resolve(INST[inst]["host"])
+
+
+def check_nodes():
+    """Two nodes on different machines must be reachable from each other, so a
+    loopback address for only one of them cannot work."""
+    if SAME_MACHINE:
+        return True
+    bad = [(inst, var) for inst, var in (("s1", "ALTIBASE_MASTER_REPL_HOST"), ("s2", "ALTIBASE_STANDBY_REPL_HOST"))
+           if _is_loopback(INST[inst]["repl_host"])]
+    for inst, var in bad:
+        print(f"ERROR: the other node cannot reach {inst} at {INST[inst]['repl_host']}. Set {var} "
+              f"(or the node's host) to an address reachable from the other node.", file=sys.stderr)
+    return not bad
+
+MASTER_KILL_CMD = os.environ.get("FB_MASTER_KILL_CMD", "").strip()
+MASTER_START_CMD = os.environ.get("FB_MASTER_START_CMD", "").strip()
 
 INST = {
-    "s1": {"home": _HOME1, "host": "127.0.0.1",
+    "s1": {"home": os.environ.get("ALTIBASE_HOME", "").rstrip("/"),         # master
+           "host": os.environ.get("ALTIBASE_MASTER_HOST", "").strip() or "127.0.0.1",
            "port": os.environ.get("ALTIBASE_PORT_NO", "21121"),
            "repl_port": os.environ.get("ALTIBASE_REPLICATION_PORT_NO", "31121")},
-    "s2": {"home": _HOME2, "host": "127.0.0.1",
+    "s2": {"host": os.environ.get("ALTIBASE_STANDBY_HOST", "").strip() or "127.0.0.1",   # standby
            "port": os.environ.get("ALTIBASE_PORT_NO2", "21122"),
            "repl_port": os.environ.get("ALTIBASE_REPLICATION_PORT_NO2", "31122")},
 }
+# Both instances on this machine (the original layout) or one node per machine.
+SAME_MACHINE = _is_loopback(INST["s1"]["host"]) and _is_loopback(INST["s2"]["host"])
+INST["s1"]["repl_host"] = _repl_host("s1", "ALTIBASE_MASTER_REPL_HOST")
+INST["s2"]["repl_host"] = _repl_host("s2", "ALTIBASE_STANDBY_REPL_HOST")
 
 
 # --------------------------------------------------------------------------- #
@@ -154,11 +211,11 @@ def setup_bidir():
     # already have the matching replication defined, or the handshake fails with
     # "Network error during receiving metadata ACK".
     raw_exec("s1", [
-        f"CREATE EAGER REPLICATION {REPL} WITH '{PEER}', {INST['s2']['repl_port']} "
+        f"CREATE EAGER REPLICATION {REPL} WITH '{INST['s2']['repl_host']}', {INST['s2']['repl_port']} "
         f"FROM SYS.{TABLE} TO SYS.{TABLE}",
     ])
     raw_exec("s2", [
-        f"CREATE EAGER REPLICATION {REPL} WITH '{PEER}', {INST['s1']['repl_port']} "
+        f"CREATE EAGER REPLICATION {REPL} WITH '{INST['s1']['repl_host']}', {INST['s1']['repl_port']} "
         f"FROM SYS.{TABLE} TO SYS.{TABLE}",
     ])
     raw_exec("s1", [f"ALTER REPLICATION {REPL} START"])
@@ -195,12 +252,16 @@ def write_snapshot(path, rows):
 # server control (mirrors altidev4 test/rep_vec/restart_regress.py)
 # --------------------------------------------------------------------------- #
 def server(inst, action, timeout=900):
-    env = dict(os.environ,
-               ALTIBASE_HOME=INST[inst]["home"],
-               ALTIBASE_PORT_NO=INST[inst]["port"],
-               ALTIBASE_REPLICATION_PORT_NO=INST[inst]["repl_port"])
-    binp = os.path.join(INST[inst]["home"], "bin", "server")
+    """Kill / start the master (the only node this test controls)."""
+    custom = {"kill": MASTER_KILL_CMD, "start": MASTER_START_CMD}.get(action, "")
     try:
+        if custom:
+            return subprocess.run(custom, shell=True, capture_output=True, text=True, timeout=timeout)
+        env = dict(os.environ,
+                   ALTIBASE_HOME=INST[inst]["home"],
+                   ALTIBASE_PORT_NO=INST[inst]["port"],
+                   ALTIBASE_REPLICATION_PORT_NO=INST[inst]["repl_port"])
+        binp = os.path.join(INST[inst]["home"], "bin", "server")
         return subprocess.run([binp, action], env=env,
                               capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -381,32 +442,32 @@ def _run():
     return 0 if n_ok == len(results) and results else 1
 
 
-def check_homes():
-    """Fail early, with the fix, when an instance home is not usable: the test
-    kills and restarts the master with $HOME/bin/server."""
-    names = {"s1": "ALTIBASE_HOME", "s2": "ALTIBASE_HOME2"}
-    problems = []
-    for inst, var in names.items():
-        home = INST[inst]["home"]
-        if not home:
-            problems.append(f"{var} is not set")
-        elif not os.path.isfile(os.path.join(home, "bin", "server")):
-            problems.append(f"{var}={home}: {os.path.join(home, 'bin', 'server')} not found")
-    if problems:
-        print("ERROR: cannot locate the two Altibase instances:", file=sys.stderr)
-        for p in problems:
-            print(f"  - {p}", file=sys.stderr)
-        print("Set ALTIBASE_HOME (instance 1) and, unless instance 2 is at "
-              '"${ALTIBASE_HOME}2", ALTIBASE_HOME2.', file=sys.stderr)
-        return False
-    return True
+def check_master_control():
+    """Fail early, with the fix, when the master cannot be killed / restarted."""
+    if MASTER_KILL_CMD and MASTER_START_CMD:
+        return True
+    home = INST["s1"]["home"]
+    if not home:
+        problem = "ALTIBASE_HOME is not set"
+    elif not os.path.isfile(os.path.join(home, "bin", "server")):
+        problem = f"ALTIBASE_HOME={home}: {os.path.join(home, 'bin', 'server')} not found"
+    else:
+        return True
+    print(f"ERROR: cannot control the master: {problem}", file=sys.stderr)
+    print("Run this test on the master node with ALTIBASE_HOME set to the master's home, "
+          "or set FB_MASTER_KILL_CMD and FB_MASTER_START_CMD.", file=sys.stderr)
+    return False
 
 
 def main():
     """Run the failback cycles, then always tear down REPVECFB (see
     teardown_bidir) so it does not dangle into the next startup or another test."""
-    if not check_homes():
+    if not (check_master_control() and check_nodes()):
         return 2
+    print(f"master  s1: {INST['s1']['host']}:{INST['s1']['port']}  (replication address "
+          f"{INST['s1']['repl_host']}:{INST['s1']['repl_port']})")
+    print(f"standby s2: {INST['s2']['host']}:{INST['s2']['port']}  (replication address "
+          f"{INST['s2']['repl_host']}:{INST['s2']['repl_port']})")
     try:
         return _run()
     finally:
