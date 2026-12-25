@@ -41,6 +41,9 @@ class Metric:
 
     # for streaming cases
     st_ideal_insert_duration: int = 0
+    st_preload_rows: int = 0
+    st_preload_insert_duration: float = 0.0
+    st_preload_optimize_duration: float = 0.0
     st_search_stage_list: list[int] = field(default_factory=list)
     st_search_time_list: list[float] = field(default_factory=list)
     st_max_qps_list_list: list[float] = field(default_factory=list)

@@ -686,6 +686,7 @@ class CaseRunner(BaseModel):
             concurrencies=ca.concurrencies,
             k=self.config.case_config.k,
             normalize=self.normalize,
+            preload_rows=getattr(ca, "preload_rows", 0),
         )
 
     def stop(self):

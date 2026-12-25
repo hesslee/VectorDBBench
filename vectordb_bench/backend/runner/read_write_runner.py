@@ -41,9 +41,15 @@ class ReadWriteRunner(MultiProcessingSearchRunner, RatedMultiThreadingInsertRunn
         optimize_after_write: bool = True,
         read_dur_after_write: int = 300,  # seconds, search duration when insertion is done
         timeout: float | None = None,
+        preload_rows: int = 0,  # rows loaded without rate limit (and optimized) before the streaming starts
     ):
         self.insert_rate = insert_rate
-        self.data_volume = dataset.data.size
+        self.total_volume = dataset.data.size
+        if not 0 <= preload_rows < self.total_volume:
+            msg = f"preload_rows(={preload_rows}) should be in [0, dataset size={self.total_volume})"
+            raise ValueError(msg)
+        # rows inserted at insert_rate; the search stages are fractions of these rows
+        self.data_volume = self.total_volume - preload_rows
 
         for stage in search_stages:
             assert 0.0 <= stage < 1.0, "each search stage should be in [0.0, 1.0)"
@@ -53,7 +59,8 @@ class ReadWriteRunner(MultiProcessingSearchRunner, RatedMultiThreadingInsertRunn
 
         log.info(
             f"Init runner, concurencys={concurrencies}, search_stages={self.search_stages}, "
-            f"stage_search_dur={read_dur_after_write}",
+            f"stage_search_dur={read_dur_after_write}, preload_rows={preload_rows}, "
+            f"streamed_rows={self.data_volume}",
         )
 
         if normalize:
@@ -77,6 +84,7 @@ class ReadWriteRunner(MultiProcessingSearchRunner, RatedMultiThreadingInsertRunn
             db=db,
             dataset_iter=iter(dataset),
             normalize=normalize,
+            preload_rows=preload_rows,
         )
         self.serial_search_runner = SerialSearchRunner(
             db=db,
@@ -91,7 +99,7 @@ class ReadWriteRunner(MultiProcessingSearchRunner, RatedMultiThreadingInsertRunn
         """Optimize needs to run in differenct process for pymilvus schema recursion problem"""
         with self.db.init():
             log.info("Search after write - Optimize start")
-            self.db.optimize(data_size=self.data_volume)
+            self.db.optimize(data_size=self.total_volume)
             log.info("Search after write - Optimize finished")
 
     def run_search(self, perc: int):
@@ -154,7 +162,9 @@ class ReadWriteRunner(MultiProcessingSearchRunner, RatedMultiThreadingInsertRunn
 
                 try:
                     start_time = time.perf_counter()
-                    _, m.insert_duration = insert_future.result()
+                    preload_durs, m.insert_duration = insert_future.result()
+                    m.st_preload_rows = self.preload_rows
+                    m.st_preload_insert_duration, m.st_preload_optimize_duration = preload_durs
                     streaming_search_res = streaming_search_future.result()
                     if streaming_search_res is None:
                         streaming_search_res = []

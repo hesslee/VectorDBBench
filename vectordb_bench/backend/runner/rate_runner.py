@@ -23,7 +23,10 @@ class RatedMultiThreadingInsertRunner:
         dataset_iter: DataSetIterator,
         normalize: bool = False,
         timeout: float | None = None,
+        preload_rows: int = 0,
     ):
+        # Rows loaded as fast as possible before the rate-limited insertion starts.
+        self.preload_rows = preload_rows
         self.timeout = timeout if isinstance(timeout, int | float) else None
         self.dataset = dataset_iter
         self.db = db
@@ -91,8 +94,46 @@ class RatedMultiThreadingInsertRunner:
         else:
             _insert_embeddings(db, emb, metadata, retry_idx=0)
 
-    @time_it
-    def run_with_rate(self, q: mp.Queue):
+    def run_preload(self, executor: ThreadPoolExecutor) -> tuple[float, float]:
+        """Load the first preload_rows rows without a rate limit, then optimize.
+
+        Runs in the insert process, on the same dataset iterator the rate-limited
+        insertion continues from, so the streamed rows are the rows that follow.
+        No progress signal is sent: search stages count streamed rows only.
+
+        Returns: (insert_duration, optimize_duration) in seconds
+        """
+        num_batches = self.preload_rows // config.NUM_PER_BATCH
+        window = mp.cpu_count() * 2  # bound the batches held in memory
+        log.info(f"Preload start: {self.preload_rows} rows ({num_batches} batches) without rate limit")
+        start_time = time.perf_counter()
+        pending, sent = set(), 0
+        for data in self.dataset:
+            emb, metadata = get_data(data, self.normalize)
+            pending.add(executor.submit(self.send_insert_task, self.db, emb, metadata))
+            sent += 1
+            if len(pending) >= window:
+                done, pending = concurrent.futures.wait(pending, return_when=concurrent.futures.FIRST_COMPLETED)
+                _ = [fut.result() for fut in done]
+            if sent >= num_batches:
+                break
+        done, _ = concurrent.futures.wait(pending)
+        _ = [fut.result() for fut in done]
+        if sent < num_batches:
+            msg = f"Preload needs {num_batches} batches but the dataset has only {sent}"
+            raise RuntimeError(msg)
+        insert_dur = time.perf_counter() - start_time
+        log.info(f"Preload insert done: {sent * config.NUM_PER_BATCH} rows, dur={insert_dur:.4f}")
+
+        start_time = time.perf_counter()
+        self.db.optimize(data_size=self.preload_rows)
+        optimize_dur = time.perf_counter() - start_time
+        log.info(f"Preload optimize done, dur={optimize_dur:.4f}")
+        return insert_dur, optimize_dur
+
+    def run_with_rate(self, q: mp.Queue) -> tuple[tuple[float, float], float]:
+        """Returns: ((preload_insert_duration, preload_optimize_duration), rated_insert_duration)"""
+        preload_durs = (0.0, 0.0)
         with ThreadPoolExecutor(max_workers=mp.cpu_count()) as executor:
 
             @time_it
@@ -136,6 +177,15 @@ class RatedMultiThreadingInsertRunner:
 
             time_per_batch = config.TIME_PER_BATCH
             with self.db.init():
+                if self.preload_rows > 0:
+                    try:
+                        preload_durs = self.run_preload(executor)
+                    except Exception as e:
+                        log.warning(f"preload error, terminating, err={e}")
+                        q.put(None, block=True)
+                        executor.shutdown(wait=True, cancel_futures=True)
+                        raise e from None
+
                 start_time = time.perf_counter()
                 round_idx = 0
 
@@ -167,3 +217,4 @@ class RatedMultiThreadingInsertRunner:
                     round_idx += 1
 
                 log.info(f"Finish all streaming insertion, num_round={round_idx}")
+                return preload_durs, time.perf_counter() - start_time

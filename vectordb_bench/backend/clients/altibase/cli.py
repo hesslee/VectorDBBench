@@ -103,9 +103,13 @@ def AltibaseHNSW(**parameters: Unpack[AltibaseHNSWTypedDict]):
 
     # A streaming case searches while rows are still being inserted and calls
     # optimize() only after the last row, so the index has to exist up front.
+    # With --streaming-preload-rows the runner calls optimize() right after the
+    # preload, before the first streamed row: the index is then bulk-built there.
     before_load = parameters["create_index_before_load"]
     if before_load is None:
-        before_load = parameters["case_type"] == "StreamingPerformanceCase"
+        before_load = parameters["case_type"] == "StreamingPerformanceCase" and not parameters.get(
+            "streaming_preload_rows"
+        )
     after_load = parameters["create_index_after_load"]
     if after_load is None:
         after_load = not before_load

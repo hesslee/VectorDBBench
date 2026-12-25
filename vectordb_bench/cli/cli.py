@@ -191,6 +191,7 @@ def get_streaming_case_config(parameters: dict) -> dict:
     copy_if_not_none(case_config, parameters, "streaming_insert_rate", "insert_rate")
     copy_if_not_none(case_config, parameters, "streaming_read_dur_after_write", "read_dur_after_write")
     copy_if_not_none(case_config, parameters, "streaming_optimize_after_write", "optimize_after_write")
+    copy_if_not_none(case_config, parameters, "streaming_preload_rows", "preload_rows")
     if parameters.get("streaming_search_stages") is not None:
         case_config["search_stages"] = [float(s) for s in parameters["streaming_search_stages"].split(",") if s.strip()]
     if parameters.get("streaming_concurrencies") is not None:
@@ -607,6 +608,18 @@ class CommonTypedDict(TypedDict):
             default=None,
             help="StreamingPerformanceCase: seconds of search per concurrency after the last row "
             "is inserted (case default: 30)",
+        ),
+    ]
+    streaming_preload_rows: Annotated[
+        int | None,
+        click.option(
+            "--streaming-preload-rows",
+            type=int,
+            default=None,
+            help="StreamingPerformanceCase: number of rows loaded without a rate limit (and optimized) "
+            "before the rate-limited insertion starts. Only the remaining rows are inserted at "
+            "--streaming-insert-rate, and --streaming-search-stages are fractions of them "
+            "(case default: 0, the whole dataset is inserted at the rate)",
         ),
     ]
     filter_rate: Annotated[

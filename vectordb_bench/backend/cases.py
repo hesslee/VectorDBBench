@@ -455,6 +455,9 @@ class StreamingPerformanceCase(Case):
     concurrencies: list[int]
     optimize_after_write: bool = True
     read_dur_after_write: int = 30
+    # Rows loaded without a rate limit (and optimized) before the rate-limited
+    # insertion starts. The search stages are fractions of the remaining rows.
+    preload_rows: int = 0
 
     def __init__(
         self,
@@ -462,9 +465,17 @@ class StreamingPerformanceCase(Case):
         insert_rate: int = 500,
         search_stages: list[float] | str = (0.5, 0.8),
         concurrencies: list[int] | str = (5, 10),
+        preload_rows: int = 0,
         **kwargs,
     ):
         num_per_batch = config.NUM_PER_BATCH
+        if preload_rows % num_per_batch != 0:
+            _preload_rows = preload_rows // num_per_batch * num_per_batch
+            log.warning(
+                f"[streaming_case init] preload_rows(={preload_rows}) should be "
+                f"divisible by NUM_PER_BATCH={num_per_batch}), reset to {_preload_rows}",
+            )
+            preload_rows = _preload_rows
         if insert_rate % config.NUM_PER_BATCH != 0:
             _insert_rate = max(
                 num_per_batch,
@@ -478,7 +489,12 @@ class StreamingPerformanceCase(Case):
         if not isinstance(dataset_with_size_type, DatasetWithSizeType):
             dataset_with_size_type = DatasetWithSizeType(dataset_with_size_type)
         dataset = dataset_with_size_type.get_manager()
+        if not 0 <= preload_rows < dataset.data.size:
+            msg = f"preload_rows(={preload_rows}) should be in [0, dataset size={dataset.data.size})"
+            raise ValueError(msg)
         name = f"Streaming-Perf - {dataset_with_size_type.value}, {insert_rate} rows/s"
+        if preload_rows > 0:
+            name += f", {preload_rows} rows preloaded"
         description = (
             "This case tests the search performance of vector database while maintaining "
             f"a fixed insertion speed. (dataset: {dataset_with_size_type.value})"
@@ -497,6 +513,7 @@ class StreamingPerformanceCase(Case):
             insert_rate=insert_rate,
             search_stages=search_stages,
             concurrencies=concurrencies,
+            preload_rows=preload_rows,
             **kwargs,
         )
 
